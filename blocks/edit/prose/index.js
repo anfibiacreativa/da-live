@@ -31,6 +31,7 @@ import linkConverter from './plugins/linkConverter.js';
 import sectionPasteHandler from './plugins/sectionPasteHandler.js';
 import base64Uploader from './plugins/base64uploader.js';
 import { COLLAB_ORIGIN, DA_ORIGIN } from '../../shared/constants.js';
+import { getAuthToken } from '../../shared/utils.js';
 import toggleLibrary from '../da-library/da-library.js';
 import { checkDoc } from '../edit.js';
 import { debounce, initDaMetadata } from '../utils/helpers.js';
@@ -143,21 +144,27 @@ function trackCursorAndChanges() {
   });
 }
 
-function handleProseLoaded(editor, wsProvider) {
-  // Wait for the websocket to actually sync before marking as loaded
+function onWsSync(wsProvider, callback) {
+  if (wsProvider.synced) {
+    setTimeout(callback, 0);
+    return;
+  }
   const handleSynced = (isSynced) => {
     if (isSynced) {
-      const daEditor = editor.getRootNode().host;
-      const opts = { bubbles: true, composed: true };
-      const event = new CustomEvent('proseloaded', opts);
-      daEditor.dispatchEvent(event);
-
-      // Only listen to the first sync
+      setTimeout(callback, 0);
       wsProvider.off('synced', handleSynced);
     }
   };
-
   wsProvider.on('synced', handleSynced);
+}
+
+function handleProseLoaded(editor, wsProvider) {
+  onWsSync(wsProvider, () => {
+    const daEditor = editor.getRootNode().host;
+    const opts = { bubbles: true, composed: true };
+    const event = new CustomEvent('proseloaded', opts);
+    daEditor.dispatchEvent(event);
+  });
 }
 
 function handleAwarenessUpdates(wsProvider, daTitle, win, path) {
@@ -268,21 +275,43 @@ function restoreCursorPosition(view) {
 }
 
 function addSyncedListener(wsProvider, canWrite) {
-  const handleSynced = (isSynced) => {
-    if (isSynced) {
-      if (canWrite) {
-        const pm = document.querySelector('da-content')?.shadowRoot
-          .querySelector('da-editor')?.shadowRoot.querySelector('.ProseMirror');
-        if (pm) pm.contentEditable = 'true';
-      }
-      wsProvider.off('synced', handleSynced);
+  onWsSync(wsProvider, () => {
+    if (canWrite) {
+      const pm = document.querySelector('da-content')?.shadowRoot
+        .querySelector('da-editor')?.shadowRoot.querySelector('.ProseMirror');
+      if (pm) pm.contentEditable = 'true';
     }
-  };
-
-  wsProvider.on('synced', handleSynced);
+  });
 }
 
-export default function initProse({ path, permissions }) {
+export async function createConnection(path) {
+  const ydoc = new Y.Doc();
+
+  const server = COLLAB_ORIGIN;
+  const roomName = `${DA_ORIGIN}${new URL(path).pathname}`;
+
+  const opts = {
+    protocols: ['yjs'],
+    // Don't connect immediately to avoid race condition with HEAD request.
+    connect: false,
+  };
+
+  const token = await getAuthToken();
+  if (token) {
+    opts.protocols.push(token);
+  }
+
+  const wsProvider = new WebsocketProvider(server, roomName, ydoc, opts);
+
+  // Increase the max backoff time to 30 seconds. If connection error occurs,
+  // the socket provider will try to reconnect quickly at the beginning
+  // (exponential backoff starting with 100ms) and then every 30s.
+  wsProvider.maxBackoffTime = 30000;
+
+  return { wsProvider, ydoc };
+}
+
+export default async function initProse({ path, permissions, wsPromise }) {
   // Destroy ProseMirror if it already exists - GH-212
   if (window.view) {
     window.view.destroy();
@@ -293,29 +322,11 @@ export default function initProse({ path, permissions }) {
 
   const schema = getSchema();
 
-  const ydoc = new Y.Doc();
-
-  const server = COLLAB_ORIGIN;
-  const roomName = `${DA_ORIGIN}${new URL(path).pathname}`;
-
-  const opts = { protocols: ['yjs'] };
-
-  if (window.adobeIMS?.isSignedInUser()) {
-    const { token } = window.adobeIMS.getAccessToken();
-    // add token to the sec-websocket-protocol header
-    opts.protocols.push(token);
-  }
-
   const canWrite = permissions.some((permission) => permission === 'write');
 
-  const wsProvider = new WebsocketProvider(server, roomName, ydoc, opts);
-
-  // Increase the max backoff time to 30 seconds. If connection error occurs,
-  // the socket provider will try to reconnect quickly at the beginning
-  // (exponential backoff starting with 100ms) and then every 30s.
-  wsProvider.maxBackoffTime = 30000;
-
+  const { wsProvider, ydoc } = await wsPromise;
   addSyncedListener(wsProvider, canWrite);
+  wsProvider.connect();
 
   createAwarenessStatusWidget(wsProvider, window, path);
   registerErrorHandler(ydoc);

@@ -4,6 +4,8 @@ import { daFetch } from '../shared/utils.js';
 import './da-title/da-title.js';
 import './da-content/da-content.js';
 
+const proseIndexPromise = import('./prose/index.js');
+
 let prose;
 let proseEl;
 let wsProvider;
@@ -37,7 +39,7 @@ async function setUI(el) {
   }
 
   // Lazily load prose after the title has been added to DOM.
-  if (!prose) prose = await import('./prose/index.js');
+  if (!prose) prose = await proseIndexPromise;
 
   // Content area
   let daContent = document.querySelector('da-content');
@@ -49,23 +51,36 @@ async function setUI(el) {
     daContent.details = details;
   }
 
-  let resp = await checkDoc(details.sourceUrl);
-  if (resp.status === 404) resp = await createDoc(details.sourceUrl);
-
-  const { permissions } = resp;
-
-  daTitle.permissions = resp.permissions;
-  daContent.permissions = resp.permissions;
-
   if (daContent.wsProvider) {
     daContent.wsProvider.disconnect({ data: 'Client navigation' });
     daContent.wsProvider = undefined;
   }
 
+  // Start HEAD and WebSocket setup in parallel
+  const headPromise = checkDoc(details.sourceUrl);
+  const wsPromise = prose.createConnection(details.sourceUrl);
+
+  const resp = await headPromise;
+
+  let permissions;
+  if (resp.status === 404) {
+    const createResp = await createDoc(details.sourceUrl);
+    permissions = createResp.permissions;
+  } else {
+    permissions = resp.permissions;
+  }
+
+  daTitle.permissions = permissions;
+  daContent.permissions = permissions;
+
   ({
     proseEl,
     wsProvider,
-  } = prose.default({ path: details.sourceUrl, permissions }));
+  } = await prose.default({
+    path: details.sourceUrl,
+    permissions,
+    wsPromise,
+  }));
 
   daContent.proseEl = proseEl;
   daContent.wsProvider = wsProvider;
