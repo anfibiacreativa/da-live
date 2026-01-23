@@ -26,7 +26,13 @@ async function setUI(el) {
   const details = getPathDetails();
   if (!details) return;
 
+  const headPromise = checkDoc(details.sourceUrl);
+
   document.title = `Edit ${details.name} - DA`;
+
+  // Lazily load prose after the title has been added to DOM.
+  if (!prose) prose = await proseIndexPromise;
+  const wsPromise = prose.createConnection(details.sourceUrl);
 
   // Title area
   let daTitle = document.querySelector('da-title');
@@ -37,9 +43,6 @@ async function setUI(el) {
   } else {
     daTitle.details = details;
   }
-
-  // Lazily load prose after the title has been added to DOM.
-  if (!prose) prose = await proseIndexPromise;
 
   // Content area
   let daContent = document.querySelector('da-content');
@@ -55,10 +58,6 @@ async function setUI(el) {
     daContent.wsProvider.disconnect({ data: 'Client navigation' });
     daContent.wsProvider = undefined;
   }
-
-  // Start HEAD and WebSocket setup in parallel
-  const headPromise = checkDoc(details.sourceUrl);
-  const wsPromise = prose.createConnection(details.sourceUrl);
 
   const resp = await headPromise;
 
