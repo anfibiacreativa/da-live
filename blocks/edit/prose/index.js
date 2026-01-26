@@ -1,4 +1,5 @@
 /* eslint-disable max-classes-per-file */
+// Core ProseMirror - these come from da-y-wrapper bundle, already loaded
 import {
   EditorState,
   EditorView,
@@ -21,44 +22,118 @@ import {
   yUndoPlugin,
 } from 'da-y-wrapper';
 
-// DA
-import menu, { getHeadingKeymap } from './plugins/menu/menu.js';
-import { linkItem } from './plugins/menu/linkItem.js';
-import codemark from './plugins/codemark.js';
-import imageDrop from './plugins/imageDrop.js';
-import imageFocalPoint from './plugins/imageFocalPoint.js';
-import linkConverter from './plugins/linkConverter.js';
-import sectionPasteHandler from './plugins/sectionPasteHandler.js';
-import base64Uploader from './plugins/base64uploader.js';
+// Essential imports only - needed for connection setup
 import { COLLAB_ORIGIN, DA_ORIGIN } from '../../shared/constants.js';
 import { getAuthToken } from '../../shared/utils.js';
-import toggleLibrary from '../da-library/da-library.js';
-import { checkDoc } from '../edit.js';
-import { debounce, initDaMetadata } from '../utils/helpers.js';
-import { getDiffClass, checkForLocNodes, addActiveView } from './diff/diff-utils.js';
-import { getSchema } from './schema.js';
-import slashMenu from './plugins/slashMenu/slashMenu.js';
-import linkMenu from './plugins/linkMenu/linkMenu.js';
-import {
-  handleTableBackspace,
-  handleTableTab,
-  getEnterInputRulesPlugin,
-  getURLInputRulesPlugin,
-  handleUndo,
-  handleRedo,
-} from './plugins/keyHandlers.js';
+
+// Plugin caches
+let essentialPlugins = null;
+let deferredPlugins = null;
+
+/**
+ * Load essential plugins needed for basic editor functionality.
+ * These load immediately to get the editor working ASAP.
+ */
+async function loadEssentialPlugins() {
+  if (essentialPlugins) return essentialPlugins;
+
+  const [
+    helpersMod,
+    schemaMod,
+    keyHandlersMod,
+    editMod,
+  ] = await Promise.all([
+    import('../utils/helpers.js'),
+    import('./schema.js'),
+    import('./plugins/keyHandlers.js'),
+    import('../edit.js'),
+  ]);
+
+  essentialPlugins = {
+    debounce: helpersMod.debounce,
+    initDaMetadata: helpersMod.initDaMetadata,
+    getSchema: schemaMod.getSchema,
+    handleTableBackspace: keyHandlersMod.handleTableBackspace,
+    handleTableTab: keyHandlersMod.handleTableTab,
+    getEnterInputRulesPlugin: keyHandlersMod.getEnterInputRulesPlugin,
+    getURLInputRulesPlugin: keyHandlersMod.getURLInputRulesPlugin,
+    handleUndo: keyHandlersMod.handleUndo,
+    handleRedo: keyHandlersMod.handleRedo,
+    checkDoc: editMod.checkDoc,
+  };
+
+  return essentialPlugins;
+}
+
+/**
+ * Load deferred plugins (menus, image features, etc).
+ * These are loaded after the editor is functional to avoid blocking initial render.
+ */
+async function loadDeferredPlugins() {
+  if (deferredPlugins) return deferredPlugins;
+
+  const [
+    menuMod,
+    linkItemMod,
+    codemarkMod,
+    imageDropMod,
+    imageFocalPointMod,
+    linkConverterMod,
+    sectionPasteHandlerMod,
+    base64UploaderMod,
+    daLibraryMod,
+    slashMenuMod,
+    linkMenuMod,
+    diffUtilsMod,
+  ] = await Promise.all([
+    import('./plugins/menu/menu.js'),
+    import('./plugins/menu/linkItem.js'),
+    import('./plugins/codemark.js'),
+    import('./plugins/imageDrop.js'),
+    import('./plugins/imageFocalPoint.js'),
+    import('./plugins/linkConverter.js'),
+    import('./plugins/sectionPasteHandler.js'),
+    import('./plugins/base64uploader.js'),
+    import('../da-library/da-library.js'),
+    import('./plugins/slashMenu/slashMenu.js'),
+    import('./plugins/linkMenu/linkMenu.js'),
+    import('./diff/diff-utils.js'),
+  ]);
+
+  deferredPlugins = {
+    menu: menuMod.default,
+    getHeadingKeymap: menuMod.getHeadingKeymap,
+    linkItem: linkItemMod.linkItem,
+    codemark: codemarkMod.default,
+    imageDrop: imageDropMod.default,
+    imageFocalPoint: imageFocalPointMod.default,
+    linkConverter: linkConverterMod.default,
+    sectionPasteHandler: sectionPasteHandlerMod.default,
+    base64Uploader: base64UploaderMod.default,
+    toggleLibrary: daLibraryMod.default,
+    slashMenu: slashMenuMod.default,
+    linkMenu: linkMenuMod.default,
+    getDiffClass: diffUtilsMod.getDiffClass,
+    checkForLocNodes: diffUtilsMod.checkForLocNodes,
+    addActiveView: diffUtilsMod.addActiveView,
+  };
+
+  return deferredPlugins;
+}
 
 let lastCursorPosition = null;
 
-function dispatchTransaction(transaction) {
-  if (!window.view) return;
+function createDispatchTransaction(plugins) {
+  return function dispatchTransaction(transaction) {
+    if (!window.view) return;
 
-  const newState = window.view.state.apply(transaction);
-  window.view.updateState(newState);
+    const newState = window.view.state.apply(transaction);
+    window.view.updateState(newState);
 
-  if (transaction.docChanged) {
-    debounce(checkForLocNodes, 500)(window.view);
-  }
+    if (transaction.docChanged && plugins.checkForLocNodes) {
+      plugins.debounce(plugins.checkForLocNodes, 500)(window.view);
+    }
+  };
 }
 
 function setPreviewBody() {
@@ -167,7 +242,7 @@ function handleProseLoaded(editor, wsProvider) {
   });
 }
 
-function handleAwarenessUpdates(wsProvider, daTitle, win, path) {
+function handleAwarenessUpdates(wsProvider, daTitle, win, path, plugins) {
   const users = new Set();
 
   wsProvider.awareness.on('update', (delta) => {
@@ -194,7 +269,7 @@ function handleAwarenessUpdates(wsProvider, daTitle, win, path) {
   wsProvider.on('status', (st) => { daTitle.collabStatus = st.status; });
 
   wsProvider.on('connection-close', async () => {
-    const resp = await checkDoc(path);
+    const resp = await plugins.checkDoc(path);
     if (resp.status === 404) {
       const split = window.location.hash.slice(2).split('/');
       split.pop();
@@ -219,9 +294,9 @@ function handleAwarenessUpdates(wsProvider, daTitle, win, path) {
   });
 }
 
-export function createAwarenessStatusWidget(wsProvider, win, path) {
+export function createAwarenessStatusWidget(wsProvider, win, path, plugins) {
   const daTitle = win.document.querySelector('da-title');
-  handleAwarenessUpdates(wsProvider, daTitle, win, path);
+  handleAwarenessUpdates(wsProvider, daTitle, win, path, plugins);
   return daTitle;
 }
 
@@ -292,7 +367,7 @@ export async function createConnection(path) {
 
   const opts = {
     protocols: ['yjs'],
-    // Don't connect immediately to avoid race condition with HEAD request.
+    // Legacy/fallback: delayed connection. Main path uses createEarlyConnection in edit.js
     connect: false,
   };
 
@@ -320,15 +395,19 @@ export default async function initProse({ path, permissions, wsPromise }) {
   const editor = document.createElement('div');
   editor.className = 'da-prose-mirror';
 
-  const schema = getSchema();
+  // Load essential plugins immediately
+  const essential = await loadEssentialPlugins();
+
+  const schema = essential.getSchema();
+  const dispatchTransaction = createDispatchTransaction(essential);
 
   const canWrite = permissions.some((permission) => permission === 'write');
 
   const { wsProvider, ydoc } = await wsPromise;
   addSyncedListener(wsProvider, canWrite);
-  wsProvider.connect();
+  // WebSocket is already connected from createEarlyConnection in edit.js
 
-  createAwarenessStatusWidget(wsProvider, window, path);
+  createAwarenessStatusWidget(wsProvider, window, path, essential);
   registerErrorHandler(ydoc);
 
   const yXmlFragment = ydoc.getXmlFragment('prosemirror');
@@ -349,39 +428,26 @@ export default async function initProse({ path, permissions, wsPromise }) {
     });
   }
 
+  // Essential plugins only - editor loads fast with basic functionality
   const plugins = [
     ySyncPlugin(yXmlFragment),
     yCursorPlugin(wsProvider.awareness),
     yUndoPlugin(),
     trackCursorAndChanges(),
-    slashMenu(),
-    linkMenu(),
-    imageDrop(schema),
-    linkConverter(schema),
-    sectionPasteHandler(schema),
-    base64Uploader(schema),
     columnResizing(),
-    getEnterInputRulesPlugin(dispatchTransaction),
-    getURLInputRulesPlugin(),
+    essential.getEnterInputRulesPlugin(dispatchTransaction),
+    essential.getURLInputRulesPlugin(),
     keymap(buildKeymap(schema)),
-    keymap({ Backspace: handleTableBackspace }),
+    keymap({ Backspace: essential.handleTableBackspace }),
     keymap(baseKeymap),
-    codemark(),
     keymap({
-      'Mod-z': handleUndo,
-      'Mod-y': handleRedo,
-      'Mod-Shift-z': handleRedo,
-      'Mod-Shift-l': toggleLibrary,
-      'Mod-k': (state, dispatch, view) => { // toggle link prompt
-        const linkMarkType = state.schema.marks.link;
-        const linkMenuItem = linkItem(linkMarkType);
-        return linkMenuItem.spec.run(state, dispatch, view);
-      },
-      ...getHeadingKeymap(schema),
+      'Mod-z': essential.handleUndo,
+      'Mod-y': essential.handleRedo,
+      'Mod-Shift-z': essential.handleRedo,
     }),
     keymap({
-      Tab: handleTableTab(1),
-      'Shift-Tab': handleTableTab(-1),
+      Tab: essential.handleTableTab(1),
+      'Shift-Tab': essential.handleTableTab(-1),
     }),
     keymap({
       Tab: sinkListItem(schema.nodes.list_item),
@@ -391,11 +457,6 @@ export default async function initProse({ path, permissions, wsPromise }) {
     tableEditing(),
   ];
 
-  if (canWrite) {
-    plugins.push(menu);
-    plugins.push(imageFocalPoint());
-  }
-
   let state = EditorState.create({ schema, plugins });
 
   const fix = fixTables(state);
@@ -404,16 +465,7 @@ export default async function initProse({ path, permissions, wsPromise }) {
   window.view = new EditorView(editor, {
     state,
     dispatchTransaction,
-    nodeViews: {
-      diff_added(node, view, getPos) {
-        const LocAddedView = getDiffClass('da-diff-added', getSchema, dispatchTransaction, { isUpstream: false });
-        return new LocAddedView(node, view, getPos);
-      },
-      diff_deleted(node, view, getPos) {
-        const LocDeletedView = getDiffClass('da-diff-deleted', getSchema, dispatchTransaction, { isUpstream: true });
-        return new LocDeletedView(node, view, getPos);
-      },
-    },
+    nodeViews: {},
     handleDOMEvents: {
       blur: (view) => {
         storeCursorPosition(view);
@@ -427,19 +479,73 @@ export default async function initProse({ path, permissions, wsPromise }) {
     editable() { return canWrite; },
   });
 
-  // Register view for global dialog management
-  addActiveView(window.view);
-
-  // Check for initial regional edits
-  setTimeout(() => checkForLocNodes(window.view), 100);
-
   // yMap for storing document metadata (not synced to ProseMirror doc.attrs)
-  initDaMetadata(ydoc.getMap('daMetadata'));
+  essential.initDaMetadata(ydoc.getMap('daMetadata'));
 
   handleProseLoaded(editor, wsProvider);
 
   document.execCommand('enableObjectResizing', false, 'false');
   document.execCommand('enableInlineTableEditing', false, 'false');
 
-  return { proseEl: editor, wsProvider };
+  // Return deferred plugin loader to be called after editor is attached and LCP completes
+  const deferredPluginLoader = async () => {
+    const deferred = await loadDeferredPlugins();
+
+    // Augment essential plugins with deferred functions for dispatchTransaction
+    essential.checkForLocNodes = deferred.checkForLocNodes;
+    essential.getDiffClass = deferred.getDiffClass;
+    essential.addActiveView = deferred.addActiveView;
+
+    // Add diff node views
+    window.view.setProps({
+      nodeViews: {
+        diff_added(node, view, getPos) {
+          const LocAddedView = deferred.getDiffClass('da-diff-added', essential.getSchema, dispatchTransaction, { isUpstream: false });
+          return new LocAddedView(node, view, getPos);
+        },
+        diff_deleted(node, view, getPos) {
+          const LocDeletedView = deferred.getDiffClass('da-diff-deleted', essential.getSchema, dispatchTransaction, { isUpstream: true });
+          return new LocDeletedView(node, view, getPos);
+        },
+      },
+    });
+
+    // Register view for global dialog management
+    deferred.addActiveView(window.view);
+
+    // Check for initial regional edits
+    deferred.checkForLocNodes(window.view);
+
+    // Add deferred plugins to the editor
+    const deferredPluginList = [
+      deferred.slashMenu(),
+      deferred.linkMenu(),
+      deferred.imageDrop(schema),
+      deferred.linkConverter(schema),
+      deferred.sectionPasteHandler(schema),
+      deferred.base64Uploader(schema),
+      deferred.codemark(),
+      keymap({
+        'Mod-Shift-l': deferred.toggleLibrary,
+        'Mod-k': (editorState, dispatch, view) => {
+          const linkMarkType = editorState.schema.marks.link;
+          const linkMenuItem = deferred.linkItem(linkMarkType);
+          return linkMenuItem.spec.run(editorState, dispatch, view);
+        },
+        ...deferred.getHeadingKeymap(schema),
+      }),
+    ];
+
+    if (canWrite) {
+      deferredPluginList.unshift(deferred.menu);
+      deferredPluginList.push(deferred.imageFocalPoint());
+    }
+
+    // Reconfigure editor with all plugins
+    const allPlugins = [...window.view.state.plugins, ...deferredPluginList];
+    const newState = window.view.state.reconfigure({ plugins: allPlugins });
+    window.view.updateState(newState);
+  };
+
+  return { proseEl: editor, wsProvider, loadDeferredPlugins: deferredPluginLoader };
 }

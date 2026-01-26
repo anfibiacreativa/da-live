@@ -49,21 +49,21 @@ export default async function loadPage() {
   await loadArea();
 }
 
-const preload = (href) => {
-  const link = document.createElement('link');
-  link.rel = 'modulepreload';
-  link.href = href;
-  link.fetchPriority = 'low';
-  document.head.appendChild(link);
-};
+// const preload = (href) => {
+//   const link = document.createElement('link');
+//   link.rel = 'modulepreload';
+//   link.href = href;
+//   link.fetchPriority = 'low';
+//   document.head.appendChild(link);
+// };
 
-const url = new URL(window.location.href);
-if (url.pathname === '/edit') {
-  preload('/blocks/edit/edit.js');
-  preload('/blocks/edit/da-content/da-content.js');
-  preload('/blocks/edit/da-title/da-title.js');
-  preload('/blocks/edit/prose/index.js');
-}
+// const url = new URL(window.location.href);
+// if (url.pathname === '/edit') {
+//   preload('/blocks/edit/edit.js');
+//   preload('/blocks/edit/da-content/da-content.js');
+//   preload('/blocks/edit/da-title/da-title.js');
+//   preload('/blocks/edit/prose/index.js');
+// }
 
 loadStyles();
 decorateArea();

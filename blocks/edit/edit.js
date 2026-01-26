@@ -1,14 +1,42 @@
+import { Y, WebsocketProvider } from 'da-y-wrapper';
 import getPathDetails from '../shared/pathDetails.js';
-import { daFetch } from '../shared/utils.js';
+import { daFetch, getAuthToken } from '../shared/utils.js';
+import { COLLAB_ORIGIN, DA_ORIGIN } from '../shared/constants.js';
 
 import './da-title/da-title.js';
 import './da-content/da-content.js';
 
-const proseIndexPromise = import('./prose/index.js');
-
+let proseIndexPromise;
 let prose;
 let proseEl;
 let wsProvider;
+
+async function createEarlyConnection(path) {
+  const ydoc = new Y.Doc();
+
+  const server = COLLAB_ORIGIN;
+  const roomName = `${DA_ORIGIN}${new URL(path).pathname}`;
+
+  const opts = {
+    protocols: ['yjs'],
+    // Connect immediately - no artificial delay
+    connect: true,
+  };
+
+  const token = await getAuthToken();
+  if (token) {
+    opts.protocols.push(token);
+  }
+
+  const provider = new WebsocketProvider(server, roomName, ydoc, opts);
+
+  // Increase the max backoff time to 30 seconds. If connection error occurs,
+  // the socket provider will try to reconnect quickly at the beginning
+  // (exponential backoff starting with 100ms) and then every 30s.
+  provider.maxBackoffTime = 30000;
+
+  return { wsProvider: provider, ydoc };
+}
 
 export async function checkDoc(path) {
   return daFetch(path, { method: 'HEAD' });
@@ -26,13 +54,19 @@ async function setUI(el) {
   const details = getPathDetails();
   if (!details) return;
 
+  // Start HEAD check and WebSocket connection IMMEDIATELY in parallel
   const headPromise = checkDoc(details.sourceUrl);
+  const wsPromise = createEarlyConnection(details.sourceUrl);
 
   document.title = `Edit ${details.name} - DA`;
 
+  // Start loading prose module (can happen in parallel with network requests)
+  if (!proseIndexPromise) {
+    proseIndexPromise = import('./prose/index.js');
+  }
+
   // Lazily load prose after the title has been added to DOM.
   if (!prose) prose = await proseIndexPromise;
-  const wsPromise = prose.createConnection(details.sourceUrl);
 
   // Title area
   let daTitle = document.querySelector('da-title');
@@ -72,17 +106,37 @@ async function setUI(el) {
   daTitle.permissions = permissions;
   daContent.permissions = permissions;
 
-  ({
-    proseEl,
-    wsProvider,
+  const {
+    proseEl: returnedProseEl,
+    wsProvider: returnedWsProvider,
+    loadDeferredPlugins,
   } = await prose.default({
     path: details.sourceUrl,
     permissions,
     wsPromise,
-  }));
+  });
+
+  proseEl = returnedProseEl;
+  wsProvider = returnedWsProvider;
 
   daContent.proseEl = proseEl;
   daContent.wsProvider = wsProvider;
+
+  // Schedule deferred plugin loading after editor is attached and LCP completes
+  // Wait for proseloaded event, then load deferred plugins
+  const scheduleDeferredPlugins = () => {
+    if ('requestIdleCallback' in window) {
+      requestIdleCallback(loadDeferredPlugins, { timeout: 5000 });
+    } else {
+      setTimeout(loadDeferredPlugins, 100);
+    }
+  };
+
+  // Listen for proseloaded on the daContent component
+  daContent.addEventListener('proseloaded', () => {
+    // Add extra delay to ensure LCP has completed
+    setTimeout(scheduleDeferredPlugins, 100);
+  }, { once: true });
 }
 
 export default async function init(el) {
